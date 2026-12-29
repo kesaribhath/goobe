@@ -241,18 +241,19 @@ public:
     }
     {
       auto cfg = _touch.config();
-      cfg.x_min      = 0;
-      cfg.x_max      = 239;
-      cfg.y_min      = 0;
-      cfg.y_max      = 319;
-      cfg.pin_int    = -1;
-      cfg.pin_rst    = -1;
-      cfg.bus_shared = false;
-      cfg.i2c_port   = 0;
-      cfg.i2c_addr   = 0x38;  // FT6336G stays alive over I2C when LCD sleeps
-      cfg.pin_sda    = 16;
-      cfg.pin_scl    = 15;
-      cfg.freq       = 400000;
+      cfg.x_min           = 0;
+      cfg.x_max           = 239;
+      cfg.y_min           = 0;
+      cfg.y_max           = 319;
+      cfg.pin_int         = -1;    // Direct I2C polling (fixes missed FT6336G taps!)
+      cfg.pin_rst         = 18;    // Keep ES3C28P FT6336G RST connected
+      cfg.offset_rotation = 0;
+      cfg.bus_shared      = true;  // Shared with ES8311 audio codec on I2C0
+      cfg.i2c_port        = 0;
+      cfg.i2c_addr        = 0x38;  // FT6336G stays alive over I2C when LCD sleeps
+      cfg.pin_sda         = 16;
+      cfg.pin_scl         = 15;
+      cfg.freq            = 100000; // Rock-solid 100kHz (reduces dropped reads)
       _touch.config(cfg);
       _panel.setTouch(&_touch);
     }
@@ -324,7 +325,16 @@ static int brightIdx = 1;
 static int      wakeStep      = 0;
 static uint32_t wakeStartedAt = 0;
 static uint32_t lastTouchAt   = 0;
+static uint32_t lastTouchPoll = 0;
 static int      lastCornerHit = -1;
+
+// Live touch orientation (short-press BOOT button GPIO0 to cycle & auto-save!)
+static const char* kTouchFlipNames[4] = { "NRM", "FLX", "FLY", "FXY" };
+static int      touchFlip     = 0;   // 0=Normal, 1=Flip X, 2=Flip Y, 3=Flip X+Y
+static uint16_t lastTx        = 0;
+static uint16_t lastTy        = 0;
+static bool     lastBootBtn   = true;
+static uint32_t lastBootAt    = 0;
 
 static int      liveAdcValue  = 4095;
 static float    batteryVolts  = 4.0f;
@@ -1105,6 +1115,12 @@ class BleScanCB : public NimBLEAdvertisedDeviceCallbacks {
   }
 };
 
+static void onBleScanDone(NimBLEScanResults) {
+  bleScanning = false;
+  lcdNeedsUpdate = true;
+  Serial.println("[BLE] Scan complete");
+}
+
 void startBleScan() {
   static bool inited = false;
   if (!inited) {
@@ -1112,10 +1128,13 @@ void startBleScan() {
     inited = true;
   }
   NimBLEScan* scan = NimBLEDevice::getScan();
+  if (scan->isScanning()) return;
   scan->setAdvertisedDeviceCallbacks(new BleScanCB());
   scan->setActiveScan(true);
   bleScanning = true;
-  scan->start(12, false);
+  // Non-blocking callback overload (NimBLE-Arduino 1.4.x) so touch never freezes!
+  scan->start(12, onBleScanDone, false);
+  Serial.println("[BLE] Non-blocking scan started (12s)");
   lcdNeedsUpdate = true;
 }
 
@@ -1567,12 +1586,12 @@ void renderLcdSettings() {
     lcd.drawString(navLbl[i], bx + 25, 225);
   }
 
-  // Honest compact status strip
+  // Honest compact status strip (shows live touch flip mode & last tap coords)
   lcd.setTextColor(PAPER_MUTE, PAPER_BG);
   lcd.setFont(&fonts::Font0);
   char statusBuf[44];
-  snprintf(statusBuf, sizeof(statusBuf), "SD:%s(%d) | Bat %d%% | BLE only",
-           sdMounted ? "OK" : "--", (int)bookList.size(), batteryPct);
+  snprintf(statusBuf, sizeof(statusBuf), "SD:%s %d%% F:%s T:%u,%u",
+           sdMounted ? "OK" : "--", batteryPct, kTouchFlipNames[touchFlip], lastTx, lastTy);
   lcd.drawString(statusBuf, 120, 254);
 
   // Bottom 3 controls: BOOKS | SYNC | OFF
@@ -1682,9 +1701,18 @@ void setup() {
   screensaverIdx = prefs.getInt("ss_idx", 0);
   brightIdx      = constrain(prefs.getInt("bright", 1), 0, 2);
   keypadEnabled  = prefs.getBool("kp_en", false);
+  touchFlip      = constrain(prefs.getInt("t_flip", 0), 0, 3);
+  pinMode(0, INPUT_PULLUP);  // Onboard BOOT button cycles touch flip live
 
   String savedJrn = prefs.getString("journal", "");
   if (savedJrn.length() > 0) journalText = savedJrn;
+
+  // Explicitly release ES3C28P FT6336G touch controller from reset (GPIO18)
+  pinMode(18, OUTPUT);
+  digitalWrite(18, LOW);
+  delay(15);
+  digitalWrite(18, HIGH);
+  delay(200);
 
   // Boot with 2.8" Settings + Touch Nav AWAKE so you can verify immediately!
   // (Tap "OFF" inside Settings to turn it pitch black; 4-corner tap wakes it.)
@@ -1692,7 +1720,7 @@ void setup() {
   lcd.setRotation(0);
   setLcdHidden(false);
   renderLcdSettings();
-  Serial.println("[BOOT] 2.8in LCD & Touch initialized");
+  Serial.println("[BOOT] 2.8in LCD & FT6336G Touch initialized (INT=17, RST=18)");
 
   updateBattery();
 
@@ -1710,15 +1738,24 @@ void setup() {
   if (screensaverIdx >= totalScreensavers()) screensaverIdx = 0;
 
   Serial.println("[BOOT] Initializing 4.2in E-Paper...");
+#if EPD_RST >= 0
+  pinMode(EPD_RST, OUTPUT);
+  digitalWrite(EPD_RST, HIGH);
+  delay(20);
+  digitalWrite(EPD_RST, LOW);
+  delay(20);
+  digitalWrite(EPD_RST, HIGH);
+  delay(20);
+#endif
   epdSPI.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);
   epd.epd2.selectSPI(epdSPI, SPISettings(4000000, MSBFIRST, SPI_MODE0));
-  epd.init(115200, true, 10, false);
-  Serial.println("[BOOT] E-Paper initialized");
+  epd.init(115200, true, 20, false);
+  Serial.println("[BOOT] E-Paper initialized -> rendering first frame...");
+  uint32_t t0 = millis();
+  renderEPaper();
+  Serial.printf("[BOOT] E-Paper first render finished in %lu ms\n", (unsigned long)(millis() - t0));
 
-#if ENABLE_BLE_KEYBOARD
-  startBleScan();
-#endif
-  Serial.println("[DualScreen Rev 6] Ready! Type here over USB-C to test Journal.");
+  Serial.println("[DualScreen Rev 6] Ready! Tap Bluetooth row to scan BLE, or type here over USB-C for Journal.");
 }
 
 void loop() {
@@ -1766,56 +1803,79 @@ void loop() {
   }
 #endif
 
-  // Touch handling: secret 4-corner wake when black, or Settings + Touch Nav when open
-  uint16_t tx = 0, ty = 0;
-  if (lcd.getTouch(&tx, &ty)) {
-    if (lcdHidden) {
-      Serial.printf("[TOUCH-HIDDEN] x=%u y=%u step=%d\n", tx, ty, wakeStep);
-      checkSecretWake(tx, ty, now);
-    } else if (now - lastTouchAt > 200) {
-      Serial.printf("[TOUCH] x=%u y=%u\n", tx, ty);
-      lastTouchAt = now;
-      if (ty >= 30 && ty <= 60) {
+  // Physical BOOT button (GPIO0) cycles touch orientation live (no re-flash!)
+  if (now > 1500) {
+    bool bootLevel = digitalRead(0);
+    if (!bootLevel && lastBootBtn && (now - lastBootAt > 300)) {
+      lastBootAt = now;
+      touchFlip = (touchFlip + 1) % 4;
+      prefs.putInt("t_flip", touchFlip);
+      Serial.printf("[TOUCH] Flip mode -> %s (%d)\n", kTouchFlipNames[touchFlip], touchFlip);
+      if (lcdHidden) setLcdHidden(false);
+      else lcdNeedsUpdate = true;
+    }
+    lastBootBtn = bootLevel;
+  }
+
+  // Touch handling: poll FT6336G at ~100Hz (every 10ms) for clean, zero-drop response
+  if (now - lastTouchPoll >= 10) {
+    lastTouchPoll = now;
+    uint16_t rawX = 0, rawY = 0;
+    if (lcd.getTouch(&rawX, &rawY)) {
+      uint16_t tx = (touchFlip & 1) ? (uint16_t)constrain(239 - (int)rawX, 0, 239) : rawX;
+      uint16_t ty = (touchFlip & 2) ? (uint16_t)constrain(319 - (int)rawY, 0, 319) : rawY;
+      lastTx = tx;
+      lastTy = ty;
+
+      if (lcdHidden) {
+        Serial.printf("[TOUCH-HIDDEN] raw=(%u,%u) mapped=(%u,%u) step=%d\n", rawX, rawY, tx, ty, wakeStep);
+        checkSecretWake(tx, ty, now);
+      } else if (now - lastTouchAt > 140) {
+        Serial.printf("[TOUCH] raw=(%u,%u) mapped=(%u,%u) flip=%s\n", rawX, rawY, tx, ty, kTouchFlipNames[touchFlip]);
+        lcd.fillCircle(tx, ty, 5, 0xF800);  // Bright red dot shows exact mapped touch
+        lastTouchAt = now;
+        if (ty >= 30 && ty <= 60) {
 #if ENABLE_BLE_KEYBOARD
-        startBleScan();
+          startBleScan();
 #endif
-      } else if (ty >= 65 && ty <= 95) {
-        wallpaperIdx = (wallpaperIdx + 1) % totalWallpapers();
-        prefs.putInt("wp_idx", wallpaperIdx);
-        currentPage = PAGE_HOME;
-        einkNeedsUpdate = true;
-        lcdNeedsUpdate = true;
-      } else if (ty >= 100 && ty <= 130) {
-        screensaverIdx = (screensaverIdx + 1) % totalScreensavers();
-        prefs.putInt("ss_idx", screensaverIdx);
-        currentPage = PAGE_SCREENSAVER;
-        einkNeedsUpdate = true;
-        lcdNeedsUpdate = true;
-      } else if (ty >= 135 && ty <= 165) {
-        brightIdx = (brightIdx + 1) % 3;
-        prefs.putInt("bright", brightIdx);
-        lcd.setBrightness(kBrightPresets[brightIdx]);
-        lcdNeedsUpdate = true;
-      } else if (ty >= 170 && ty <= 200) {
+        } else if (ty >= 65 && ty <= 95) {
+          wallpaperIdx = (wallpaperIdx + 1) % totalWallpapers();
+          prefs.putInt("wp_idx", wallpaperIdx);
+          currentPage = PAGE_HOME;
+          einkNeedsUpdate = true;
+          lcdNeedsUpdate = true;
+        } else if (ty >= 100 && ty <= 130) {
+          screensaverIdx = (screensaverIdx + 1) % totalScreensavers();
+          prefs.putInt("ss_idx", screensaverIdx);
+          currentPage = PAGE_SCREENSAVER;
+          einkNeedsUpdate = true;
+          lcdNeedsUpdate = true;
+        } else if (ty >= 135 && ty <= 165) {
+          brightIdx = (brightIdx + 1) % 3;
+          prefs.putInt("bright", brightIdx);
+          lcd.setBrightness(kBrightPresets[brightIdx]);
+          lcdNeedsUpdate = true;
+        } else if (ty >= 170 && ty <= 200) {
 #if USE_AD_KEYPAD
-        keypadEnabled = !keypadEnabled;
-        prefs.putBool("kp_en", keypadEnabled);
-        lcdNeedsUpdate = true;
+          keypadEnabled = !keypadEnabled;
+          prefs.putBool("kp_en", keypadEnabled);
+          lcdNeedsUpdate = true;
 #endif
-      } else if (ty >= 208 && ty <= 242) {
-        // Touch Navigation Bar: < | OK | > | HOME
-        if (tx < 66)       handleNavAction(KEY_BLUE);
-        else if (tx < 120) handleNavAction(KEY_RED);
-        else if (tx < 174) handleNavAction(KEY_GREEN);
-        else               handleNavAction(KEY_YELLOW);
-      } else if (ty >= 266 && ty <= 308) {
-        if (tx < 80) {
-          currentPage = PAGE_LIBRARY;
-          einkNeedsUpdate = true;
-        } else if (tx < 156) {
-          einkNeedsUpdate = true;
-        } else {
-          setLcdHidden(true);
+        } else if (ty >= 208 && ty <= 242) {
+          // Touch Navigation Bar: < | OK | > | HOME
+          if (tx < 66)       handleNavAction(KEY_BLUE);
+          else if (tx < 120) handleNavAction(KEY_RED);
+          else if (tx < 174) handleNavAction(KEY_GREEN);
+          else               handleNavAction(KEY_YELLOW);
+        } else if (ty >= 266 && ty <= 308) {
+          if (tx < 80) {
+            currentPage = PAGE_LIBRARY;
+            einkNeedsUpdate = true;
+          } else if (tx < 156) {
+            einkNeedsUpdate = true;
+          } else {
+            setLcdHidden(true);
+          }
         }
       }
     }
@@ -1842,5 +1902,17 @@ void loop() {
     if (!lcdHidden) lcdNeedsUpdate = true;
   }
   if (!lcdHidden && lcdNeedsUpdate) renderLcdSettings();
-  if (einkNeedsUpdate)                renderEPaper();
+  if (einkNeedsUpdate) {
+    if (!lcdHidden) {
+      lcd.fillRect(10, 246, 220, 14, PAPER_BG);
+      lcd.setTextColor(PAPER_INK, PAPER_BG);
+      lcd.setFont(&fonts::Font0);
+      lcd.setTextDatum(middle_center);
+      lcd.drawString("Updating E-Ink...", 120, 254);
+    }
+    uint32_t t0 = millis();
+    renderEPaper();
+    Serial.printf("[EPD] Render finished in %lu ms\n", (unsigned long)(millis() - t0));
+    if (!lcdHidden) lcdNeedsUpdate = true;
+  }
 }
