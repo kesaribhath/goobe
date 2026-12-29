@@ -157,22 +157,14 @@ static const size_t kMaxJrnChars = 2000;
 // ── Built-in Fallback Sample Book (used when no SD card is inserted) ─────────
 static const char* kSampleBookTitle = "The Woods (Sample)";
 static const char* kSampleBookText =
-  "CHAPTER I - Before Dawn
-
-"
+  "CHAPTER I - Before Dawn\n\n"
   "The cabin held the quiet weight of early winter. Outside, a faint mist "
   "drifted between the cedar trunks and settled softly over the wooden path. "
-  "On the desk sat a small paper screen waiting patiently for its first page.
-
-"
-  "CHAPTER II - The Woods
-
-"
+  "On the desk sat a small paper screen waiting patiently for its first page.\n\n"
+  "CHAPTER II - The Woods\n\n"
   "An hour into the morning trail, the trees opened toward a low stone wall. "
   "Sunlight slipped through pine needles, warm and calm against the cool air. "
-  "No glare, no rush - just ink on paper and room enough to think clearly.
-
-"
+  "No glare, no rush - just ink on paper and room enough to think clearly.\n\n"
   "TIP: Insert a FAT32 MicroSD card with a /books/ folder containing .epub, "
   ".txt, or .pdf files to read your own library!";
 
