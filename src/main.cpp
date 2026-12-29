@@ -265,13 +265,117 @@ LGFX_ES3C28P lcd;
 Preferences  prefs;
 SPIClass     epdSPI(HSPI);
 
-#if EPD_TRICOLOR
-  GxEPD2_3C<GxEPD2_420c, GxEPD2_420c::HEIGHT> epd(
-    GxEPD2_420c(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
-#else
-  GxEPD2_BW<GxEPD2_420, GxEPD2_420::HEIGHT> epd(
-    GxEPD2_420(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
-#endif
+// 15 KB 1-bit canvas (400x300) compatible with ALL Adafruit_GFX calls & FreeSerif fonts.
+// Drives HINK-E042A13-A0 (SSD1619A) directly over SPI, with UC8176 fallback + live DC/RST swap!
+static GFXcanvas1 epd(400, 300);
+static const char* kEpdDriverNames[4] = { "SSD1619", "1619-SW", "UC8176", "UC-SWP" };
+static int epdDriverMode = 0;  // 0=SSD1619A, 1=SSD1619A (DC<->RST), 2=UC8176, 3=UC8176 (DC<->RST)
+
+static void epdSendCmd(int dcPin, uint8_t cmd) {
+  epdSPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(dcPin, LOW);
+  digitalWrite(EPD_CS, LOW);
+  epdSPI.transfer(cmd);
+  digitalWrite(EPD_CS, HIGH);
+  epdSPI.endTransaction();
+}
+
+static void epdSendData(int dcPin, const uint8_t* data, size_t len) {
+  epdSPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(dcPin, HIGH);
+  digitalWrite(EPD_CS, LOW);
+  for (size_t i = 0; i < len; i++) epdSPI.transfer(data[i]);
+  digitalWrite(EPD_CS, HIGH);
+  epdSPI.endTransaction();
+}
+
+static void epdSendDataByte(int dcPin, uint8_t val) {
+  epdSendData(dcPin, &val, 1);
+}
+
+static void epdSendFill(int dcPin, uint8_t val, size_t count) {
+  epdSPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(dcPin, HIGH);
+  digitalWrite(EPD_CS, LOW);
+  for (size_t i = 0; i < count; i++) epdSPI.transfer(val);
+  digitalWrite(EPD_CS, HIGH);
+  epdSPI.endTransaction();
+}
+
+static void pushCanvasToEPaper() {
+  bool swapPins = (epdDriverMode == 1 || epdDriverMode == 3);
+  bool useUc    = (epdDriverMode == 2 || epdDriverMode == 3);
+  int activeDc  = swapPins ? EPD_RST : EPD_DC;
+  int activeRst = swapPins ? EPD_DC  : EPD_RST;
+
+  pinMode(EPD_CS, OUTPUT);
+  digitalWrite(EPD_CS, HIGH);
+  if (activeDc >= 0) pinMode(activeDc, OUTPUT);
+  if (activeRst >= 0) {
+    pinMode(activeRst, OUTPUT);
+    digitalWrite(activeRst, HIGH);
+    delay(20);
+    digitalWrite(activeRst, LOW);
+    delay(20);
+    digitalWrite(activeRst, HIGH);
+    delay(50);
+  }
+
+  const uint8_t* buf = epd.getBuffer();
+  const size_t totalBytes = (400 / 8) * 300;  // 15,000 bytes
+
+  Serial.printf("[EPD] Pushing %s (SCK=%d MOSI=%d CS=%d DC=%d RST=%d)\n",
+                kEpdDriverNames[epdDriverMode], EPD_SCK, EPD_MOSI, EPD_CS, activeDc, activeRst);
+
+  if (!useUc) {
+    // Solomon Systech SSD1619A — native controller for HINK-E042A13-A0 (400x300)
+    epdSendCmd(activeDc, 0x12);  // SWRESET
+    delay(30);
+    const uint8_t drvOut[3] = { 0x2B, 0x01, 0x00 };      // 300 gate lines
+    epdSendCmd(activeDc, 0x01); epdSendData(activeDc, drvOut, 3);
+    epdSendCmd(activeDc, 0x11); epdSendDataByte(activeDc, 0x03);  // X+, Y+
+    const uint8_t ramX[2]   = { 0x00, 0x31 };             // 0..49 (400 px)
+    epdSendCmd(activeDc, 0x44); epdSendData(activeDc, ramX, 2);
+    const uint8_t ramY[4]   = { 0x00, 0x00, 0x2B, 0x01 }; // 0..299
+    epdSendCmd(activeDc, 0x45); epdSendData(activeDc, ramY, 4);
+    epdSendCmd(activeDc, 0x3C); epdSendDataByte(activeDc, 0x05);  // Border waveform
+    epdSendCmd(activeDc, 0x18); epdSendDataByte(activeDc, 0x80);  // Internal temp sensor
+    const uint8_t upd1[2]   = { 0x40, 0x00 };             // Bypass RED RAM as 0 (pure B/W)
+    epdSendCmd(activeDc, 0x21); epdSendData(activeDc, upd1, 2);
+    const uint8_t ptrY[2]   = { 0x00, 0x00 };
+    epdSendCmd(activeDc, 0x4E); epdSendDataByte(activeDc, 0x00);
+    epdSendCmd(activeDc, 0x4F); epdSendData(activeDc, ptrY, 2);
+    epdSendCmd(activeDc, 0x24); epdSendData(activeDc, buf, totalBytes); // 1=white, 0=black
+    epdSendCmd(activeDc, 0x4E); epdSendDataByte(activeDc, 0x00);
+    epdSendCmd(activeDc, 0x4F); epdSendData(activeDc, ptrY, 2);
+    epdSendCmd(activeDc, 0x26); epdSendFill(activeDc, 0x00, totalBytes); // Clear RED RAM
+    epdSendCmd(activeDc, 0x22); epdSendDataByte(activeDc, 0xF7);  // Full OTP update
+    epdSendCmd(activeDc, 0x20);  // Master Activation
+    delay(800);
+  } else {
+    // UC8176 / IL0398 fallback (GDEW042T2 / GxEPD2_420)
+    const uint8_t pwr[4] = { 0x03, 0x00, 0x2B, 0x2B };
+    epdSendCmd(activeDc, 0x01); epdSendData(activeDc, pwr, 4);
+    const uint8_t bst[3] = { 0x17, 0x17, 0x17 };
+    epdSendCmd(activeDc, 0x06); epdSendData(activeDc, bst, 3);
+    epdSendCmd(activeDc, 0x04);  // Power ON
+    delay(150);
+    epdSendCmd(activeDc, 0x00); epdSendDataByte(activeDc, 0x1F);  // KW-BF, OTP LUT
+    epdSendCmd(activeDc, 0x50); epdSendDataByte(activeDc, 0x97);  // VCOM/Data interval
+    const uint8_t res[4] = { 0x01, 0x90, 0x01, 0x2C };            // 400x300
+    epdSendCmd(activeDc, 0x61); epdSendData(activeDc, res, 4);
+    epdSendCmd(activeDc, 0x10); epdSendFill(activeDc, 0x00, totalBytes);
+    epdSendCmd(activeDc, 0x13);
+    epdSPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+    digitalWrite(activeDc, HIGH);
+    digitalWrite(EPD_CS, LOW);
+    for (size_t i = 0; i < totalBytes; i++) epdSPI.transfer((uint8_t)~buf[i]); // 0=white, 1=black
+    digitalWrite(EPD_CS, HIGH);
+    epdSPI.endTransaction();
+    epdSendCmd(activeDc, 0x12);  // Display refresh
+    delay(500);
+  }
+}
 
 // ── App State ────────────────────────────────────────────────────────────────
 enum PageMode {
@@ -328,13 +432,90 @@ static uint32_t lastTouchAt   = 0;
 static uint32_t lastTouchPoll = 0;
 static int      lastCornerHit = -1;
 
-// Live touch orientation (short-press BOOT button GPIO0 to cycle & auto-save!)
-static const char* kTouchFlipNames[4] = { "NRM", "FLX", "FLY", "FXY" };
-static int      touchFlip     = 0;   // 0=Normal, 1=Flip X, 2=Flip Y, 3=Flip X+Y
+// Automatic 3-tap touch orientation test on boot (TL -> TR -> BL solves all 8 modes!)
+static bool     calSwap       = false;
+static bool     calFlipX      = false;
+static bool     calFlipY      = false;
+static int      touchTestStep = 0;      // 0=TL, 1=TR, 2=BL, 3=DONE flash, -1=inactive
+static uint16_t calRawX[3]    = {0, 0, 0};
+static uint16_t calRawY[3]    = {0, 0, 0};
+static uint32_t calDoneAt     = 0;
+static bool     touchHeld     = false;
 static uint16_t lastTx        = 0;
 static uint16_t lastTy        = 0;
 static bool     lastBootBtn   = true;
 static uint32_t lastBootAt    = 0;
+
+static String getCalLabel() {
+  String s;
+  s += calSwap ? "S" : "-";
+  s += calFlipX ? "X" : "-";
+  s += calFlipY ? "Y" : "-";
+  return s;
+}
+
+static void mapTouch(uint16_t rawX, uint16_t rawY, uint16_t& tx, uint16_t& ty) {
+  int sx = calSwap ? (int)rawY : (int)rawX;
+  int sy = calSwap ? (int)rawX : (int)rawY;
+  int maxX = calSwap ? 319 : 239;
+  int maxY = calSwap ? 239 : 319;
+  int mx = calFlipX ? (maxX - sx) : sx;
+  int my = calFlipY ? (maxY - sy) : sy;
+  if (calSwap) {
+    mx = (mx * 239) / 319;
+    my = (my * 319) / 239;
+  }
+  tx = (uint16_t)constrain(mx, 0, 239);
+  ty = (uint16_t)constrain(my, 0, 319);
+}
+
+static void drawTouchTarget(int x, int y) {
+  lcd.fillCircle(x, y, 18, 0xF800);
+  lcd.fillCircle(x, y, 11, PAPER_BG);
+  lcd.fillCircle(x, y, 5, 0xF800);
+  lcd.drawFastHLine(max(0, x - 24), y, 48, PAPER_INK);
+  lcd.drawFastVLine(x, max(0, y - 24), 48, PAPER_INK);
+}
+
+static void renderTouchTest() {
+  lcd.fillScreen(PAPER_BG);
+  lcd.setTextColor(PAPER_INK, PAPER_BG);
+  lcd.setTextDatum(middle_center);
+
+  if (touchTestStep == 3) {
+    lcd.setFont(&fonts::FreeSerifBold12pt7b);
+    lcd.drawString("TOUCH READY!", 120, 128);
+    lcd.setFont(&fonts::Font2);
+    char buf[36];
+    snprintf(buf, sizeof(buf), "Mode: %s  (S=%d X=%d Y=%d)",
+             getCalLabel().c_str(), calSwap ? 1 : 0, calFlipX ? 1 : 0, calFlipY ? 1 : 0);
+    lcd.drawString(buf, 120, 166);
+    lcd.setTextColor(PAPER_MUTE, PAPER_BG);
+    lcd.drawString("Saved! Opening Settings...", 120, 198);
+    return;
+  }
+
+  static const int kTgtX[3] = { 32, 208, 32 };
+  static const int kTgtY[3] = { 36, 36, 284 };
+  static const char* kTgtName[3] = { "TOP-LEFT", "TOP-RIGHT", "BOTTOM-LEFT" };
+
+  int step = constrain(touchTestStep, 0, 2);
+  drawTouchTarget(kTgtX[step], kTgtY[step]);
+
+  lcd.setFont(&fonts::FreeSerifBold9pt7b);
+  char title[24];
+  snprintf(title, sizeof(title), "TOUCH TEST %d/3", step + 1);
+  lcd.drawString(title, 120, 134);
+
+  lcd.setFont(&fonts::Font2);
+  lcd.drawString("Tap the RED target:", 120, 162);
+  lcd.setTextColor(0xF800, PAPER_BG);
+  lcd.drawString(kTgtName[step], 120, 184);
+
+  lcd.setTextColor(PAPER_MUTE, PAPER_BG);
+  lcd.setFont(&fonts::Font0);
+  lcd.drawString("BOOT btn = skip (use saved)", 120, 308);
+}
 
 static int      liveAdcValue  = 4095;
 static float    batteryVolts  = 4.0f;
@@ -1248,9 +1429,7 @@ static void drawWallpaperBackground() {
 // ── 4.2" E-Paper Renderer (KOReader simpleui Home, Library, Reader, Journal) ─
 void renderEPaper() {
   epd.setRotation(0);
-  epd.setFullWindow();
-  epd.firstPage();
-  do {
+  {
     if (currentPage == PAGE_SCREENSAVER) {
       epd.fillScreen(GxEPD_WHITE);
       epd.setTextColor(GxEPD_BLACK);
@@ -1532,9 +1711,9 @@ void renderEPaper() {
       epd.setCursor(326, 285);
       epd.printf("%3d%%", batteryPct);
     }
-  } while (epd.nextPage());
+  }
 
-  epd.hibernate();
+  pushCanvasToEPaper();
   einkNeedsUpdate = false;
 }
 
@@ -1572,7 +1751,7 @@ void renderLcdSettings() {
 
   drawRow(135, "Brightness", kBrightNames[brightIdx]);
 
-  drawRow(170, "4-Key Pad", USE_AD_KEYPAD ? (keypadEnabled ? "ON" : "OFF (TAP)") : "N/A");
+  drawRow(170, "E-Ink IC", kEpdDriverNames[epdDriverMode]);
 
   // Compact touch navigation bar (< | OK | > | HOME) — works with ZERO keypad wires!
   const char* navLbl[4] = { "<", "OK", ">", "HOME" };
@@ -1586,12 +1765,13 @@ void renderLcdSettings() {
     lcd.drawString(navLbl[i], bx + 25, 225);
   }
 
-  // Honest compact status strip (shows live touch flip mode & last tap coords)
+  // Honest compact status strip (shows live touch cal mode & last tap coords)
   lcd.setTextColor(PAPER_MUTE, PAPER_BG);
   lcd.setFont(&fonts::Font0);
   char statusBuf[44];
-  snprintf(statusBuf, sizeof(statusBuf), "SD:%s %d%% F:%s T:%u,%u",
-           sdMounted ? "OK" : "--", batteryPct, kTouchFlipNames[touchFlip], lastTx, lastTy);
+  String calStr = getCalLabel();
+  snprintf(statusBuf, sizeof(statusBuf), "SD:%s %d%% C:%s T:%u,%u",
+           sdMounted ? "OK" : "--", batteryPct, calStr.c_str(), lastTx, lastTy);
   lcd.drawString(statusBuf, 120, 254);
 
   // Bottom 3 controls: BOOKS | SYNC | OFF
@@ -1701,8 +1881,11 @@ void setup() {
   screensaverIdx = prefs.getInt("ss_idx", 0);
   brightIdx      = constrain(prefs.getInt("bright", 1), 0, 2);
   keypadEnabled  = prefs.getBool("kp_en", false);
-  touchFlip      = constrain(prefs.getInt("t_flip", 0), 0, 3);
-  pinMode(0, INPUT_PULLUP);  // Onboard BOOT button cycles touch flip live
+  epdDriverMode  = constrain(prefs.getInt("epd_drv", 0), 0, 3);
+  calSwap        = prefs.getBool("t_swap", false);
+  calFlipX       = prefs.getBool("t_flx", false);
+  calFlipY       = prefs.getBool("t_fly", false);
+  pinMode(0, INPUT_PULLUP);  // Onboard BOOT button skips/re-runs touch test
 
   String savedJrn = prefs.getString("journal", "");
   if (savedJrn.length() > 0) journalText = savedJrn;
@@ -1714,13 +1897,14 @@ void setup() {
   digitalWrite(18, HIGH);
   delay(200);
 
-  // Boot with 2.8" Settings + Touch Nav AWAKE so you can verify immediately!
-  // (Tap "OFF" inside Settings to turn it pitch black; 4-corner tap wakes it.)
+  // Immediately run the 3-tap touch orientation test on power-on!
   lcd.init();
   lcd.setRotation(0);
   setLcdHidden(false);
-  renderLcdSettings();
-  Serial.println("[BOOT] 2.8in LCD & FT6336G Touch initialized (INT=17, RST=18)");
+  lcdNeedsUpdate = false;
+  touchTestStep = 0;
+  renderTouchTest();
+  Serial.println("[BOOT] 2.8in LCD & FT6336G Touch ready -> 3-tap orientation test active");
 
   updateBattery();
 
@@ -1737,23 +1921,14 @@ void setup() {
   if (wallpaperIdx >= totalWallpapers())     wallpaperIdx = 0;
   if (screensaverIdx >= totalScreensavers()) screensaverIdx = 0;
 
-  Serial.println("[BOOT] Initializing 4.2in E-Paper...");
-#if EPD_RST >= 0
-  pinMode(EPD_RST, OUTPUT);
-  digitalWrite(EPD_RST, HIGH);
-  delay(20);
-  digitalWrite(EPD_RST, LOW);
-  delay(20);
-  digitalWrite(EPD_RST, HIGH);
-  delay(20);
-#endif
+  Serial.println("[BOOT] Initializing 4.2in E-Paper SPI...");
+  pinMode(EPD_CS, OUTPUT);
+  digitalWrite(EPD_CS, HIGH);
   epdSPI.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);
-  epd.epd2.selectSPI(epdSPI, SPISettings(4000000, MSBFIRST, SPI_MODE0));
-  epd.init(115200, true, 20, false);
-  Serial.println("[BOOT] E-Paper initialized -> rendering first frame...");
+  Serial.println("[BOOT] Rendering first E-Paper frame...");
   uint32_t t0 = millis();
   renderEPaper();
-  Serial.printf("[BOOT] E-Paper first render finished in %lu ms\n", (unsigned long)(millis() - t0));
+  Serial.printf("[BOOT] E-Paper first push finished in %lu ms\n", (unsigned long)(millis() - t0));
 
   Serial.println("[DualScreen Rev 6] Ready! Tap Bluetooth row to scan BLE, or type here over USB-C for Journal.");
 }
@@ -1803,16 +1978,28 @@ void loop() {
   }
 #endif
 
-  // Physical BOOT button (GPIO0) cycles touch orientation live (no re-flash!)
+  // Finish "TOUCH READY!" splash after 1.2s and open Settings screen
+  if (touchTestStep == 3 && (now - calDoneAt > 1200)) {
+    touchTestStep = -1;
+    lcdNeedsUpdate = true;
+  }
+
+  // Physical BOOT button (GPIO0): skip test during boot check, or re-run anytime!
   if (now > 1500) {
     bool bootLevel = digitalRead(0);
     if (!bootLevel && lastBootBtn && (now - lastBootAt > 300)) {
       lastBootAt = now;
-      touchFlip = (touchFlip + 1) % 4;
-      prefs.putInt("t_flip", touchFlip);
-      Serial.printf("[TOUCH] Flip mode -> %s (%d)\n", kTouchFlipNames[touchFlip], touchFlip);
-      if (lcdHidden) setLcdHidden(false);
-      else lcdNeedsUpdate = true;
+      if (touchTestStep >= 0) {
+        touchTestStep = -1;
+        lcdNeedsUpdate = true;
+        Serial.println("[CAL] Skipped -> using saved orientation");
+      } else {
+        setLcdHidden(false);
+        touchTestStep = 0;
+        touchHeld = false;
+        renderTouchTest();
+        Serial.println("[CAL] Restarted 3-tap touch orientation test");
+      }
     }
     lastBootBtn = bootLevel;
   }
@@ -1821,9 +2008,39 @@ void loop() {
   if (now - lastTouchPoll >= 10) {
     lastTouchPoll = now;
     uint16_t rawX = 0, rawY = 0;
-    if (lcd.getTouch(&rawX, &rawY)) {
-      uint16_t tx = (touchFlip & 1) ? (uint16_t)constrain(239 - (int)rawX, 0, 239) : rawX;
-      uint16_t ty = (touchFlip & 2) ? (uint16_t)constrain(319 - (int)rawY, 0, 319) : rawY;
+    bool down = lcd.getTouch(&rawX, &rawY);
+    if (!down) {
+      touchHeld = false;
+    } else if (touchTestStep >= 0 && touchTestStep < 3) {
+      if (!touchHeld && (now - lastTouchAt > 250)) {
+        touchHeld = true;
+        lastTouchAt = now;
+        calRawX[touchTestStep] = rawX;
+        calRawY[touchTestStep] = rawY;
+        Serial.printf("[CAL] Step %d/3 raw=(%u,%u)\n", touchTestStep + 1, rawX, rawY);
+        touchTestStep++;
+        if (touchTestStep == 3) {
+          int dxH = (int)calRawX[1] - (int)calRawX[0];
+          int dyH = (int)calRawY[1] - (int)calRawY[0];
+          int dxV = (int)calRawX[2] - (int)calRawX[0];
+          int dyV = (int)calRawY[2] - (int)calRawY[0];
+          calSwap  = (abs(dyH) > abs(dxH));
+          int hx   = calSwap ? dyH : dxH;
+          int vy   = calSwap ? dxV : dyV;
+          calFlipX = (hx < 0);
+          calFlipY = (vy < 0);
+          prefs.putBool("t_swap", calSwap);
+          prefs.putBool("t_flx", calFlipX);
+          prefs.putBool("t_fly", calFlipY);
+          calDoneAt = now;
+          Serial.printf("[CAL] Solved! swap=%d flipX=%d flipY=%d (dH=%d,%d dV=%d,%d)\n",
+                        calSwap ? 1 : 0, calFlipX ? 1 : 0, calFlipY ? 1 : 0, dxH, dyH, dxV, dyV);
+        }
+        renderTouchTest();
+      }
+    } else if (touchTestStep < 0) {
+      uint16_t tx = 0, ty = 0;
+      mapTouch(rawX, rawY, tx, ty);
       lastTx = tx;
       lastTy = ty;
 
@@ -1831,7 +2048,7 @@ void loop() {
         Serial.printf("[TOUCH-HIDDEN] raw=(%u,%u) mapped=(%u,%u) step=%d\n", rawX, rawY, tx, ty, wakeStep);
         checkSecretWake(tx, ty, now);
       } else if (now - lastTouchAt > 140) {
-        Serial.printf("[TOUCH] raw=(%u,%u) mapped=(%u,%u) flip=%s\n", rawX, rawY, tx, ty, kTouchFlipNames[touchFlip]);
+        Serial.printf("[TOUCH] raw=(%u,%u) mapped=(%u,%u) cal=%s\n", rawX, rawY, tx, ty, getCalLabel().c_str());
         lcd.fillCircle(tx, ty, 5, 0xF800);  // Bright red dot shows exact mapped touch
         lastTouchAt = now;
         if (ty >= 30 && ty <= 60) {
@@ -1856,11 +2073,11 @@ void loop() {
           lcd.setBrightness(kBrightPresets[brightIdx]);
           lcdNeedsUpdate = true;
         } else if (ty >= 170 && ty <= 200) {
-#if USE_AD_KEYPAD
-          keypadEnabled = !keypadEnabled;
-          prefs.putBool("kp_en", keypadEnabled);
+          epdDriverMode = (epdDriverMode + 1) % 4;
+          prefs.putInt("epd_drv", epdDriverMode);
+          Serial.printf("[EPD] Switched driver -> %s\n", kEpdDriverNames[epdDriverMode]);
+          einkNeedsUpdate = true;
           lcdNeedsUpdate = true;
-#endif
         } else if (ty >= 208 && ty <= 242) {
           // Touch Navigation Bar: < | OK | > | HOME
           if (tx < 66)       handleNavAction(KEY_BLUE);
@@ -1901,9 +2118,9 @@ void loop() {
     updateBattery();
     if (!lcdHidden) lcdNeedsUpdate = true;
   }
-  if (!lcdHidden && lcdNeedsUpdate) renderLcdSettings();
+  if (!lcdHidden && lcdNeedsUpdate && touchTestStep < 0) renderLcdSettings();
   if (einkNeedsUpdate) {
-    if (!lcdHidden) {
+    if (!lcdHidden && touchTestStep < 0) {
       lcd.fillRect(10, 246, 220, 14, PAPER_BG);
       lcd.setTextColor(PAPER_INK, PAPER_BG);
       lcd.setFont(&fonts::Font0);
@@ -1913,6 +2130,6 @@ void loop() {
     uint32_t t0 = millis();
     renderEPaper();
     Serial.printf("[EPD] Render finished in %lu ms\n", (unsigned long)(millis() - t0));
-    if (!lcdHidden) lcdNeedsUpdate = true;
+    if (!lcdHidden && touchTestStep < 0) lcdNeedsUpdate = true;
   }
 }
