@@ -1256,25 +1256,25 @@ void renderEPaper() {
         epd.drawRect(22, 22, 356, 256, GxEPD_BLACK);
 
         if (ss == 0) {
-          epd.setFont(&FreeSerifBold12pt7b);
+          epd.setFont(&::FreeSerifBold12pt7b);
           epd.setCursor(74, 126);
           epd.print("Quiet minds read slowly.");
-          epd.setFont(&FreeSerif9pt7b);
+          epd.setFont(&::FreeSerif9pt7b);
           epd.setCursor(126, 162);
           epd.print("Press any key to wake");
         } else if (ss == 1) {
-          epd.setFont(&FreeSerif9pt7b);
+          epd.setFont(&::FreeSerif9pt7b);
           epd.setCursor(142, 94);
           epd.print("NOW READING");
           epd.drawFastHLine(110, 106, 180, GxEPD_BLACK);
-          epd.setFont(&FreeSerifBold12pt7b);
+          epd.setFont(&::FreeSerifBold12pt7b);
           epd.setCursor(44, 146);
           epd.print(shortName(readerTitle, 24));
           int totalPg = max(1, (int)pageOffsets.size());
           int barW = ((readerPage + 1) * 240) / totalPg;
           epd.drawRect(80, 178, 240, 10, GxEPD_BLACK);
           epd.fillRect(80, 178, barW, 10, GxEPD_BLACK);
-          epd.setFont(&FreeSerif9pt7b);
+          epd.setFont(&::FreeSerif9pt7b);
           epd.setCursor(144, 214);
           epd.printf("Page %d of %d", readerPage + 1, totalPg);
         } else if (ss == 2) {
@@ -1285,14 +1285,14 @@ void renderEPaper() {
             epd.drawFastHLine(134, 108 + l * 14, 50, GxEPD_BLACK);
             epd.drawFastHLine(212, 108 + l * 14, 50, GxEPD_BLACK);
           }
-          epd.setFont(&FreeSerifBold12pt7b);
+          epd.setFont(&::FreeSerifBold12pt7b);
           epd.setCursor(142, 224);
           epd.print("SLEEPING");
         } else {
-          epd.setFont(&FreeSerifBold12pt7b);
+          epd.setFont(&::FreeSerifBold12pt7b);
           epd.setCursor(102, 118);
           epd.print("DualScreen Reader");
-          epd.setFont(&FreeSerif9pt7b);
+          epd.setFont(&::FreeSerif9pt7b);
           epd.setCursor(116, 152);
           epd.printf("SD: %s  |  Bat %d%%", sdMounted ? "Ready" : "None", batteryPct);
           epd.setCursor(124, 182);
@@ -1306,10 +1306,10 @@ void renderEPaper() {
 
       // KOReader simpleui style top bar
       epd.fillRect(20, 16, 360, 24, GxEPD_WHITE);
-      epd.setFont(&FreeSerifBold9pt7b);
+      epd.setFont(&::FreeSerifBold9pt7b);
       epd.setCursor(22, 34);
       epd.print("DualScreen");
-      epd.setFont(&FreeSerif9pt7b);
+      epd.setFont(&::FreeSerif9pt7b);
       epd.setCursor(218, 34);
       epd.printf("SD:%s  %s  %d%%", sdMounted ? "OK" : "--", bleConnected ? "BT" : "  ", batteryPct);
       epd.drawFastHLine(20, 42, 360, GxEPD_BLACK);
@@ -1324,10 +1324,10 @@ void renderEPaper() {
         epd.drawRect(20, 56, 360, 68, GxEPD_BLACK);
         epd.setTextColor(GxEPD_BLACK);
       }
-      epd.setFont(&FreeSerif9pt7b);
+      epd.setFont(&::FreeSerif9pt7b);
       epd.setCursor(34, 76);
       epd.printf("CONTINUE  |  %s", readerFormat.c_str());
-      epd.setFont(&FreeSerifBold12pt7b);
+      epd.setFont(&::FreeSerifBold12pt7b);
       epd.setCursor(34, 100);
       epd.print(shortName(readerTitle, 24));
       int totalPg = max(1, (int)pageOffsets.size());
@@ -1361,10 +1361,10 @@ void renderEPaper() {
           epd.drawRect(tx, ty, 174, 52, GxEPD_BLACK);
           epd.setTextColor(GxEPD_BLACK);
         }
-        epd.setFont(&FreeSerifBold9pt7b);
+        epd.setFont(&::FreeSerifBold9pt7b);
         epd.setCursor(tx + 12, ty + 23);
         epd.print(tTitle[i]);
-        epd.setFont(&FreeSerif9pt7b);
+        epd.setFont(&::FreeSerif9pt7b);
         epd.setCursor(tx + 12, ty + 42);
         epd.print(tSub[i]);
       }
@@ -1373,26 +1373,26 @@ void renderEPaper() {
       epd.fillRect(20, 268, 360, 20, GxEPD_WHITE);
       epd.drawFastHLine(20, 268, 360, GxEPD_BLACK);
       epd.setTextColor(GxEPD_BLACK);
-      epd.setFont(&FreeSerif9pt7b);
+      epd.setFont(&::FreeSerif9pt7b);
       epd.setCursor(22, 285);
       epd.print(USE_AD_KEYPAD ? "B/G:Move  R:Open  Y:Home  Hold R:Set" : "Tap 4 corners on LCD for Settings");
 
     } else if (currentPage == PAGE_LIBRARY) {
       epd.fillScreen(GxEPD_WHITE);
       epd.setTextColor(GxEPD_BLACK);
-      epd.setFont(&FreeSerifBold12pt7b);
+      epd.setFont(&::FreeSerifBold12pt7b);
       epd.setCursor(22, 34);
       epd.print("LIBRARY");
-      epd.setFont(&FreeSerif9pt7b);
+      epd.setFont(&::FreeSerif9pt7b);
       epd.setCursor(286, 34);
       epd.printf("%d items", (int)bookList.size());
       epd.drawFastHLine(20, 44, 360, GxEPD_BLACK);
 
       if (bookList.empty()) {
-        epd.setFont(&FreeSerifBold9pt7b);
+        epd.setFont(&::FreeSerifBold9pt7b);
         epd.setCursor(28, 96);
         epd.print(sdMounted ? "No books found in /books/" : "MicroSD card not detected");
-        epd.setFont(&FreeSerif9pt7b);
+        epd.setFont(&::FreeSerif9pt7b);
         epd.setCursor(28, 128);
         epd.print("Copy .epub, .txt, or .pdf files into:");
         epd.setCursor(28, 152);
@@ -1412,7 +1412,7 @@ void renderEPaper() {
             epd.drawRect(20, y, 360, 29, GxEPD_BLACK);
             epd.setTextColor(GxEPD_BLACK);
           }
-          epd.setFont(&FreeSerif9pt7b);
+          epd.setFont(&::FreeSerif9pt7b);
           epd.setCursor(28, y + 19);
           epd.print(shortName(bookList[idx].name, 26));
           epd.setCursor(326, y + 19);
@@ -1428,10 +1428,10 @@ void renderEPaper() {
     } else if (currentPage == PAGE_READER) {
       epd.fillScreen(GxEPD_WHITE);
       epd.setTextColor(GxEPD_BLACK);
-      epd.setFont(&FreeSerifBold9pt7b);
+      epd.setFont(&::FreeSerifBold9pt7b);
       epd.setCursor(22, 30);
       epd.print(shortName(readerTitle, 28));
-      epd.setFont(&FreeSerif9pt7b);
+      epd.setFont(&::FreeSerif9pt7b);
       epd.setCursor(326, 30);
       epd.print(readerFormat);
       epd.drawFastHLine(20, 38, 360, GxEPD_BLACK);
@@ -1479,10 +1479,10 @@ void renderEPaper() {
       // Journal App
       epd.fillScreen(GxEPD_WHITE);
       epd.setTextColor(GxEPD_BLACK);
-      epd.setFont(&FreeSerifBold12pt7b);
+      epd.setFont(&::FreeSerifBold12pt7b);
       epd.setCursor(22, 34);
       epd.print("JOURNAL");
-      epd.setFont(&FreeSerif9pt7b);
+      epd.setFont(&::FreeSerif9pt7b);
       epd.setCursor(256, 34);
       epd.print(sdMounted ? "SD AUTO-SAVE" : "FLASH SAVE");
       epd.drawFastHLine(20, 44, 360, GxEPD_BLACK);
@@ -1502,7 +1502,7 @@ void renderEPaper() {
       lines.push_back(cur);
 
       int startRow = max(0, (int)lines.size() - 6);
-      epd.setFont(&FreeSerif9pt7b);
+      epd.setFont(&::FreeSerif9pt7b);
       for (int row = 0; row < 6; row++) {
         int lineY = 78 + row * 30;
         epd.drawFastHLine(22, lineY + 8, 356, GxEPD_BLACK);
