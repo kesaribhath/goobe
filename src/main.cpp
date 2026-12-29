@@ -47,17 +47,21 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include <Preferences.h>
-#include <LovyanGFX.hpp>
 #include <vector>
 #include <algorithm>
 #include <ctype.h>
 
+// IMPORTANT: Include Adafruit_GFX + GxEPD2 + Fonts BEFORE LovyanGFX.hpp
+// so Adafruit_GFX::setFont() binds to ::GFXfont (not lgfx::v1::GFXfont).
 #define ENABLE_GxEPD2_GFX 0
+#include <Adafruit_GFX.h>
 #include <GxEPD2_BW.h>
 #include <GxEPD2_3C.h>
 #include <Fonts/FreeSerifBold12pt7b.h>
 #include <Fonts/FreeSerifBold9pt7b.h>
 #include <Fonts/FreeSerif9pt7b.h>
+
+#include <LovyanGFX.hpp>
 
 #ifndef EINK_WIRING_MODE
 #define EINK_WIRING_MODE 0
