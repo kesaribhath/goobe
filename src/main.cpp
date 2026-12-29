@@ -1159,7 +1159,7 @@ static void pollSerialTyping() {
   }
 }
 
-// ── Hidden LCD Power Control ─────────────────────────────────────────────────
+// ── Hidden LCD Power Control (keeps FT6336G touch alive when black!) ─────────
 void setLcdHidden(bool hide) {
   lcdHidden = hide;
   wakeStep = 0;
@@ -1167,9 +1167,7 @@ void setLcdHidden(bool hide) {
   if (hide) {
     lcd.setBrightness(0);
     lcd.fillScreen(0x0000);
-    lcd.sleep();
   } else {
-    lcd.wakeup();
     lcd.setBrightness(kBrightPresets[brightIdx]);
     lcdNeedsUpdate = true;
   }
@@ -1597,7 +1595,7 @@ void renderLcdSettings() {
 
 // ── Secret 4-Corner Wake Detector (TL -> TR -> BR -> BL within 6s) ───────────
 int cornerFromTouch(uint16_t x, uint16_t y) {
-  const uint16_t pad = 85;
+  const uint16_t pad = 105;
   if (x < pad && y < pad) return 0;
   if (x > 240 - pad && y < pad) return 1;
   if (x > 240 - pad && y > 320 - pad) return 2;
@@ -1688,10 +1686,13 @@ void setup() {
   String savedJrn = prefs.getString("journal", "");
   if (savedJrn.length() > 0) journalText = savedJrn;
 
-  // Boot with hidden 2.8" LCD completely black
+  // Boot with 2.8" Settings + Touch Nav AWAKE so you can verify immediately!
+  // (Tap "OFF" inside Settings to turn it pitch black; 4-corner tap wakes it.)
   lcd.init();
   lcd.setRotation(0);
-  setLcdHidden(true);
+  setLcdHidden(false);
+  renderLcdSettings();
+  Serial.println("[BOOT] 2.8in LCD & Touch initialized");
 
   updateBattery();
 
@@ -1708,9 +1709,11 @@ void setup() {
   if (wallpaperIdx >= totalWallpapers())     wallpaperIdx = 0;
   if (screensaverIdx >= totalScreensavers()) screensaverIdx = 0;
 
+  Serial.println("[BOOT] Initializing 4.2in E-Paper...");
   epdSPI.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);
   epd.epd2.selectSPI(epdSPI, SPISettings(4000000, MSBFIRST, SPI_MODE0));
   epd.init(115200, true, 10, false);
+  Serial.println("[BOOT] E-Paper initialized");
 
 #if ENABLE_BLE_KEYBOARD
   startBleScan();
@@ -1767,8 +1770,10 @@ void loop() {
   uint16_t tx = 0, ty = 0;
   if (lcd.getTouch(&tx, &ty)) {
     if (lcdHidden) {
+      Serial.printf("[TOUCH-HIDDEN] x=%u y=%u step=%d\n", tx, ty, wakeStep);
       checkSecretWake(tx, ty, now);
     } else if (now - lastTouchAt > 200) {
+      Serial.printf("[TOUCH] x=%u y=%u\n", tx, ty);
       lastTouchAt = now;
       if (ty >= 30 && ty <= 60) {
 #if ENABLE_BLE_KEYBOARD
